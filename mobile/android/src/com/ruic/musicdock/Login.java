@@ -2,6 +2,7 @@ package com.ruic.musicdock;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -40,7 +41,7 @@ public final class Login extends Activity {
                 JSONObject p=sites.getJSONObject(i);
                 if(p.getString("id").equals(getIntent().getStringExtra("site")))site=p;
             }
-            if(site==null){finish();return;}
+            if(site==null){Toast.makeText(this,"未找到平台配置："+getIntent().getStringExtra("site"),Toast.LENGTH_LONG).show();finish();return;}
             script=Accounts.asset(this,"account-ui.js")+"("+JSONObject.quote(site.getString("id"))+",";
             LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
             root.setBackgroundColor(0xff10121b);
@@ -67,37 +68,96 @@ public final class Login extends Activity {
             s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
             s.setAllowFileAccess(false);s.setAllowContentAccess(false);
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-            s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);
+            if(site.optBoolean("desktop")){
+                s.setUserAgentString(s.getUserAgentString().replaceAll("[(]Linux; Android[^)]*[)]","(X11; Linux x86_64)").replace(" Mobile "," "));
+                s.setUseWideViewPort(false);s.setLoadWithOverviewMode(true);
+            }else{
+                s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);
+            }
             s.setBuiltInZoomControls(true);s.setDisplayZoomControls(false);
-            s.setUserAgentString(s.getUserAgentString().replaceAll("[(]Linux; Android[^)]*[)]","(X11; Linux x86_64)").replace(" Mobile "," "));
-            CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
+            s.setSupportMultipleWindows(true);s.setJavaScriptCanOpenWindowsAutomatically(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
             web.setWebChromeClient(new WebChromeClient(){
                 public void onProgressChanged(WebView v,int pct){
                     progress.setProgress(pct);progress.setVisibility(pct==100?View.INVISIBLE:View.VISIBLE);
+                }
+                @Override public boolean onCreateWindow(WebView view,boolean isDialog,boolean isUserGesture,Message resultMsg){
+                    final WebView popup=new WebView(Login.this);
+                    final boolean[] sent={false};
+                    popup.setWebViewClient(new WebViewClient(){
+                        @Override public boolean shouldOverrideUrlLoading(WebView pv,WebResourceRequest req){
+                            Uri u=req.getUrl();
+                            if(req.isForMainFrame()&&!sent[0]){
+                                sent[0]=true;
+                                if(Accounts.allowed(site,u))web.loadUrl(u.toString());
+                                else status.setText("已阻止站外跳转（"+u.getHost()+"）");
+                                popup.postDelayed(()->{try{popup.destroy();}catch(Exception ignored){}},800);
+                            }
+                            return true;
+                        }
+                        @Override public void onPageStarted(WebView pv,String u,Bitmap f){
+                            if(sent[0]||u.startsWith("about:")||u.startsWith("data:"))return;
+                            sent[0]=true;
+                            Uri uri=Uri.parse(u);
+                            if(Accounts.allowed(site,uri))web.loadUrl(u);
+                            else status.setText("已阻止站外跳转（"+uri.getHost()+"）");
+                            popup.postDelayed(()->{try{popup.destroy();}catch(Exception ignored){}},800);
+                        }
+                    });
+                    WebView.WebViewTransport transport=(WebView.WebViewTransport)resultMsg.obj;
+                    transport.setWebView(popup);
+                    resultMsg.sendToTarget();
+                    return true;
                 }
             });
             web.setWebViewClient(new WebViewClient(){
                 public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
                     if(!r.isForMainFrame())return false;
-                    if(Accounts.allowed(site,r.getUrl()))return false;
-                    status.setText("已阻止站外跳转，可返回后改用官方 App");return true;
+                    Uri u=r.getUrl();
+                    String scheme=u.getScheme();
+                    if("http".equals(scheme)){
+                        Uri https=u.buildUpon().scheme("https").build();
+                        if(Accounts.allowed(site,https)){v.loadUrl(https.toString());return true;}
+                    }
+                    if(Accounts.allowed(site,u))return false;
+                    if("about".equals(scheme)||"data".equals(scheme))return false;
+                    if(!"https".equals(scheme)&&!"about".equals(scheme)){
+                        status.setText("该登录方式需要在官方 App 中完成，音乐坞内暂不支持，请改用其他登录方式");
+                    }else{
+                        status.setText("已阻止站外跳转（"+u.getHost()+"），可返回后改用官方 App");
+                    }
+                    return true;
                 }
                 public void onPageStarted(WebView v,String u,Bitmap favicon){
                     generation++;ready=false;v.removeCallbacks(inspect);
+                    if(u.startsWith("about:")||u.startsWith("data:"))return;
                     Uri uri=Uri.parse(u);
-                    if(!Accounts.allowed(site,uri)){v.stopLoading();status.setText("已阻止非官方页面");return;}
+                    if(!Accounts.allowed(site,uri)){v.stopLoading();status.setText("已阻止非官方页面（"+uri.getHost()+"）");return;}
                     domain.setText(site.optString("name")+"  ·  "+uri.getHost());status.setText("正在打开官网…");
                 }
                 public void onPageFinished(WebView v,String u){
                     if(!u.equals(v.getUrl())||!Accounts.allowed(site,Uri.parse(u)))return;
-                    ready=true;observe(false);
+                    ready=true;
+                    String path=Uri.parse(u).getPath();
+                    boolean home=!u.contains("/login")&&!u.contains("passport");
+                    observe(home);
                 }
                 public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){
-                    if(r.isForMainFrame())status.setText("页面加载失败，请刷新或改用系统浏览器");
+                    if(r.isForMainFrame())status.setText("页面加载失败："+(e.getDescription()==null?"网络错误":e.getDescription())+"，请刷新或改用系统浏览器");
+                }
+                public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse e){
+                    if(r.isForMainFrame())status.setText("官网返回错误 "+e.getStatusCode()+"，请刷新或改用系统浏览器");
                 }
             });
-            web.loadUrl(site.getString("url"));
-        }catch(Exception e){Toast.makeText(this,"系统网页组件不可用，请改用外部登录",Toast.LENGTH_LONG).show();finish();}
+            web.loadUrl(site.optString("mobile",site.getString("url")));
+        }catch(Throwable e){
+            String msg="系统网页组件不可用："+e.getClass().getSimpleName()+" "+(e.getMessage()==null?"":e.getMessage());
+            android.util.Log.e("MusicDock",msg,e);
+            try{
+                new AlertDialog.Builder(this).setTitle("无法打开登录页").setMessage(msg+"\n\n请安装或启用 Android System WebView 后重试。")
+                    .setPositiveButton("关闭",(d,w)->finish()).show();
+            }catch(Throwable ignored){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();finish();}
+        }
     }
     void observe(boolean openLogin){
         if(!active||!ready||web==null||web.getUrl()==null||!Accounts.allowed(site,Uri.parse(web.getUrl())))return;

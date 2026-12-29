@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
 import android.util.LruCache;
+import android.webkit.CookieManager;
 import android.widget.Toast;
 import java.io.*;
 import java.net.HttpURLConnection;
@@ -19,6 +20,7 @@ import java.util.concurrent.*;
 import static android.media.MediaMetadataRetriever.*;
 
 public final class Dock extends Application {
+    static Dock instance;
     static final Track tide=new Track(11,"tide","潮汐来信","MusicDock",60,"tide.jpg",
         "https://raw.githubusercontent.com/HRuiCcc/RuiC-MusicDock/8d96ec794bc572bf80e8efccb98e344bb28c8be0/web/tide.mp3","MP3");
     final Handler ui=new Handler(Looper.getMainLooper());
@@ -44,6 +46,7 @@ public final class Dock extends Application {
     }
     @Override public void onCreate(){
         super.onCreate();
+        instance=this;
         prefs=getSharedPreferences("dock",0);
         File[] partial=getFilesDir().listFiles((dir,name)->name.endsWith(".part"));
         workers.execute(()->{
@@ -63,6 +66,21 @@ public final class Dock extends Application {
         });
     }
     void changed(){if(listener!=null)listener.run();}
+    static String cookie(String url){
+        Dock app=instance;
+        if(app==null)return "";
+        if(Looper.myLooper()==Looper.getMainLooper()){
+            try{String c=CookieManager.getInstance().getCookie(url);return c==null?"":c;}catch(Exception e){return "";}
+        }
+        final String[] out={""};
+        CountDownLatch latch=new CountDownLatch(1);
+        app.ui.post(()->{
+            try{String c=CookieManager.getInstance().getCookie(url);if(c!=null)out[0]=c;}catch(Exception ignored){}
+            latch.countDown();
+        });
+        try{latch.await(800,TimeUnit.MILLISECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        return out[0];
+    }
     void say(String s){ui.post(()->Toast.makeText(this,s,Toast.LENGTH_SHORT).show());}
     File part(Track t,String ext){return new File(getFilesDir(),t.key()+ext);}
     static String text(File f)throws Exception{return new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8);}

@@ -18,6 +18,33 @@ final class Sources {
         if(!value.startsWith("https://")||new URL(value).getHost().isEmpty())throw new IOException("暂无公开音频");
         return value;
     }
+    static String looseJson(String text){
+        StringBuilder out=new StringBuilder(text.length()+32);
+        boolean in=false;
+        for(int i=0;i<text.length();i++){
+            char c=text.charAt(i);
+            if(in){
+                if(c=='\\'&&i+1<text.length()){
+                    char n=text.charAt(i+1);
+                    if(n=='\''||n=='"'){out.append(n);i++;continue;}
+                    out.append(c).append(n);i++;continue;
+                }
+                if(c=='"'){out.append("\\\"");continue;}
+                if(c=='\''){in=false;out.append('"');continue;}
+                out.append(c);
+            }else{
+                if(c=='"'){out.append("\\\"");continue;}
+                if(c=='\''){in=true;out.append('"');continue;}
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+    static String html(String s){
+        if(s==null)return "";
+        return s.replace("&apos;","'").replace("&#39;","'").replace("&quot;","\"")
+            .replace("&nbsp;"," ").replace("&lt;","<").replace("&gt;",">").replace("&amp;","&");
+    }
     static HttpURLConnection open(String url) throws Exception {
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         if(!url.startsWith(FIVE)&&!url.startsWith("http://search.5sing.kugou.com/"))url=secure(url);
@@ -32,6 +59,15 @@ final class Sources {
         if(host.endsWith(".5sing.kugou.com"))c.setRequestProperty("Referer","http://5sing.kugou.com/");
         if(host.equals("ccmixter.org")) c.setRequestProperty("Referer","https://ccmixter.org/");
         if(host.equals("freemusicarchive.org")) c.setRequestProperty("Referer","https://freemusicarchive.org/");
+        String cookieUrl=null;
+        if(host.endsWith("5sing.kugou.com")||host.endsWith("5sing.com"))cookieUrl="https://5sing.kugou.com";
+        else if(host.endsWith("music.163.com"))cookieUrl="https://music.163.com";
+        else if(host.endsWith(".qq.com"))cookieUrl="https://y.qq.com";
+        else if(host.endsWith("kuwo.cn"))cookieUrl="https://www.kuwo.cn";
+        else if(host.endsWith("kugou.com"))cookieUrl="https://www.kugou.com";
+        if(cookieUrl!=null){
+            try{String cookie=Dock.cookie(cookieUrl);if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);}catch(Exception ignored){}
+        }
         if(url.startsWith(JAM)) {
             String n=Double.toString(Math.random());
             byte[] hash=MessageDigest.getInstance("SHA-1").digest((c.getURL().getPath()+n).getBytes(StandardCharsets.UTF_8));
@@ -91,7 +127,7 @@ final class Sources {
         String q=enc(word);
         switch(src){
             case 0:return parse(0,arr(obj(post(NET+"cloudsearch/pc","s="+q+"&type=1&limit=20&offset=0"),"result"),"songs"),lossless);
-            case 1:return parse(1,arr(get("https://search.kuwo.cn/r.s?all="+q+"&ft=music&itemset=web_2013&client=kt&pn=0&rn=20&rformat=json&encoding=utf8"),"abslist"),lossless);
+            case 1:return parse(1,arr(new JSONObject(looseJson(raw("https://search.kuwo.cn/r.s?all="+q+"&ft=music&itemset=web_2013&client=kt&pn=0&rn=20&rformat=json&encoding=utf8"))),"abslist"),lossless);
             case 2:return parse(2,arr(get("http://search.5sing.kugou.com/home/json?keyword="+q+"&sort=1&page=1&filter=0&type=0"),"list"),lossless);
             case 3:return parse(3,arr(get("https://api.audius.co/v1/tracks/search?query="+q+"&limit=20&app_name=MusicDock"),"data"),lossless);
             case 4:return parse(4,new JSONArray(raw("https://ccmixter.org/api/query?f=json&search="+q+"&limit=5")),lossless);
@@ -124,7 +160,7 @@ final class Sources {
                     break;
                 case 1:
                     id=val(r,"DC_TARGETID","MUSICRID","rid","musicrid").replace("MUSIC_","");
-                    name=val(r,"SONGNAME","NAME","name"); artist=val(r,"ARTIST","artist"); time=r.optInt("DURATION",time);
+                    name=html(val(r,"SONGNAME","NAME","name")); artist=html(val(r,"ARTIST","artist")); time=r.optInt("DURATION",time);
                     cover=val(r,"web_albumpic_short","PICPATH","pic","albumpic");
                     if(!cover.isEmpty()&&!cover.startsWith("http"))cover="https://img1.kuwo.cn/star/albumcover/"+cover;
                     break;
@@ -215,6 +251,27 @@ final class Sources {
     static String five(Track t)throws Exception{
         String[] a=t.id.split(":");return "?songid="+enc(a[0])+"&songtype="+enc(a[1]);
     }
+    static String outer(String id)throws Exception{
+        String url="https://music.163.com/song/media/outer/url?id="+id+".mp3";
+        for(int i=0;i<5;i++){
+            HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(8000);c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent","MusicDock/2.1 (https://github.com/HRuiCcc/RuiC-MusicDock)");
+            c.setRequestProperty("Referer","https://music.163.com/");
+            try{String cookie=Dock.cookie("https://music.163.com");if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);}catch(Exception ignored){}
+            int code=c.getResponseCode();String loc=c.getHeaderField("Location");c.disconnect();
+            if(code==200)return secure(url);
+            if(code>=300&&code<400&&loc!=null){
+                if(loc.contains("/404"))throw new IOException("网易云版权受限或需要登录，请换源");
+                url=loc.startsWith("http://")?"https://"+loc.substring(7):loc;
+                continue;
+            }
+            if(code==404)throw new IOException("网易云版权受限或需要登录，请换源");
+            break;
+        }
+        return secure(url);
+    }
     static String resolve(Track t,boolean lossless)throws Exception{
         String id=enc(t.id);
         switch(t.source){
@@ -225,7 +282,12 @@ final class Sources {
                     if(d.isNull("freeTrialInfo")&&!val(d,"url").isEmpty())return secure(val(d,"url"));
                 }catch(Exception ignored){}
                 if(lossless)return resolve(t,false);
-                return "https://music.163.com/song/media/outer/url?id="+id+".mp3";
+                try{
+                    String old="ids=%5B"+id+"%5D&br=320000";
+                    JSONObject d=first(arr(post(NET+"song/enhance/player/url?"+old,old),"data"));
+                    if(!val(d,"url").isEmpty())return secure(val(d,"url"));
+                }catch(Exception ignored){}
+                return outer(id);
             }
             case 1:
                 for(String br:(lossless?new String[]{"2000kflac","320kmp3","128kmp3"}:new String[]{"320kmp3","128kmp3"})){

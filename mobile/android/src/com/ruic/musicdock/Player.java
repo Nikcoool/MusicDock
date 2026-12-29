@@ -71,7 +71,7 @@ public final class Player extends Service {
             try{
                 String path=local==null?Sources.resolve(t,high):local.getPath();
                 app.ui.post(()->{if(ticket==token)prepare(path);});
-            }catch(Exception e){app.ui.post(()->{if(ticket==token)failed();});}
+            }catch(Exception e){app.ui.post(()->{if(ticket==token)failed(e.getMessage());});}
         });
         lyricRequest=app.workers.submit(()->{
             TreeMap<Integer,String> words=app.lyrics(t);
@@ -81,18 +81,32 @@ public final class Player extends Service {
     private void prepare(String path){
         try{
             audio=new MediaPlayer();audio.setAudioAttributes(music);audio.setWakeMode(this,PowerManager.PARTIAL_WAKE_LOCK);
-            audio.setOnErrorListener((mp,what,extra)->{if(mp==audio)failed();return true;});
+            audio.setOnErrorListener((mp,what,extra)->{if(mp==audio)failed("音频格式或网络错误");return true;});
             audio.setOnPreparedListener(mp->{if(mp==audio){ready=true;resumeAudio();}});
             audio.setOnCompletionListener(mp->{
                 if(mp!=audio)return;
                 if(app.mode()==1||app.queue.size()==1){mp.seekTo(0);mp.start();state(0);}
                 else{app.index=app.next(1);load(app.queue.get(app.index));}
             });
-            if(path.startsWith("https://ccmixter.org/")){
-                audio.setDataSource(this,android.net.Uri.parse(path),java.util.Collections.singletonMap("Referer","https://ccmixter.org/"));
+            if(path.startsWith("http")){
+                java.util.Map<String,String> headers=new java.util.HashMap<>();
+                headers.put("User-Agent","MusicDock/2.1 (https://github.com/HRuiCcc/RuiC-MusicDock)");
+                try{
+                    String host=android.net.Uri.parse(path).getHost();
+                    if(host!=null){
+                        String cookie=null;
+                        if(host.endsWith("music.163.com")){headers.put("Referer","https://music.163.com/");cookie=Dock.cookie("https://music.163.com");}
+                        else if(host.endsWith(".qq.com")){headers.put("Referer","https://y.qq.com/");cookie=Dock.cookie("https://y.qq.com");}
+                        else if(host.endsWith("ccmixter.org"))headers.put("Referer","https://ccmixter.org/");
+                        else if(host.endsWith(".kugou.com")||host.endsWith(".5sing.com")){headers.put("Referer","https://www.kugou.com/");cookie=Dock.cookie("https://5sing.kugou.com");}
+                        else if(host.endsWith("kuwo.cn")){headers.put("Referer","https://www.kuwo.cn/");cookie=Dock.cookie("https://www.kuwo.cn");}
+                        if(cookie!=null&&!cookie.isEmpty())headers.put("Cookie",cookie);
+                    }
+                }catch(Exception ignored){}
+                audio.setDataSource(this,android.net.Uri.parse(path),headers);
             }else audio.setDataSource(path);
             audio.prepareAsync();
-        }catch(Exception e){failed();}
+        }catch(Exception e){failed(e.getMessage());}
     }
     void toggle(){if(!ready)close();else if(playing)pause();else resumeAudio();}
     private void resumeAudio(){
@@ -107,7 +121,12 @@ public final class Player extends Service {
     void seek(int ms){if(ready){audio.seekTo(Math.max(0,ms));state(ms);}}
     int position(){return ready?Math.max(0,audio.getCurrentPosition()):0;}
     int duration(){return ready?Math.max(0,audio.getDuration()):app.current.duration*1000;}
-    private void failed(){app.say("暂时无法播放，请检查网络或更换音源");close();}
+    private void failed(){failed("");}
+    private void failed(String reason){
+        android.util.Log.i("MusicDock","play fail "+reason);
+        app.say(reason==null||reason.isEmpty()?"暂时无法播放，请检查网络或更换音源":"暂时无法播放："+reason);
+        close();
+    }
     void close(){
         reset();session.setActive(false);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
         app.player=null;app.changed();
