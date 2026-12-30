@@ -17,6 +17,11 @@ final class Icons extends View {
         c.translate(getWidth()/2f,getHeight()/2f);c.scale(ratio,ratio);c.translate(-12,-12);
         p.setColor(tint);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.8f);
         switch(name){
+            case "chevron":line(c,9,5,16,12);line(c,16,12,9,19);break;
+            case "edit":line(c,4,20,6,14);line(c,6,14,16,4);line(c,16,4,20,8);line(c,20,8,10,18);line(c,10,18,4,20);break;
+            case "trash":
+                line(c,4,7,20,7);line(c,9,7,9,4);line(c,9,4,15,4);line(c,15,4,15,7);
+                c.drawRoundRect(6,7,18,20,2,2,p);line(c,10,11,10,17);line(c,14,11,14,17);break;
             case "search":c.drawCircle(10.5f,10.5f,6.6f,p);line(c,15.5f,15.5f,21,21);break;
             case "download":line(c,12,3,12,15);line(c,7,10,12,15);line(c,12,15,17,10);line(c,5,20,19,20);break;
             case "check":line(c,4,12,9,17);line(c,9,17,20,6);break;

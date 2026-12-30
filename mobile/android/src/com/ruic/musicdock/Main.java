@@ -2,6 +2,7 @@ package com.ruic.musicdock;
 
 import android.app.*;
 import android.content.*;
+import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.net.Uri;
@@ -36,6 +37,12 @@ public final class Main extends Activity {
     final ThreadPoolExecutor searches=Dock.pool(4);
     final Runnable listener=this::refresh;
     final Rows adapter=new Rows();
+    final PlaylistRows playlistAdapter=new PlaylistRows();
+    final List<String> playlistNames=new ArrayList<>();
+    LinearLayout librarySeg,detailBar;
+    TextView segLocal,segPlaylist,detailTitle,importBtn;
+    int libMode;
+    String libPlaylist;
 
     int dp(float size){return Math.round(getResources().getDisplayMetrics().density*size);}
     LinearLayout stack(boolean vertical){
@@ -74,7 +81,7 @@ public final class Main extends Activity {
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);app=(Dock)getApplication();
-        if(state!=null)exportPath=state.getString("export");
+        if(state!=null){exportPath=state.getString("export");libMode=state.getInt("libMode",0);libPlaylist=state.getString("libPlaylist");}
         root=stack(true);root.setBackgroundColor(bg);root.setFocusableInTouchMode(true);
         if(Build.VERSION.SDK_INT>=30){
             getWindow().setDecorFitsSystemWindows(false);
@@ -91,7 +98,7 @@ public final class Main extends Activity {
         TextView english=add(brand,text("MUSICDOCK",9,muted,false),-1,-2,0);english.setLetterSpacing(.18f);
         LinearLayout tools=add(header,stack(false),-2,42,0);tools.setBackground(glass(0xff2a2a32,0xff141720,25));
         add(tools,icon("controls","设置",white,21,this::settings),48,42,0);
-        add(tools,icon("list","歌单",white,21,this::playlist),46,42,0);
+        add(tools,icon("list","歌单",white,21,()->{libMode=1;show(2);}),46,42,0);
         add(tools,icon("download","下载队列",white,21,()->show(3)),46,42,0);
         buildPlayer();buildBrowse();
         mini=add(root,stack(false),-1,54,0);pad(mini,18,0);mini.setBackgroundColor(panel);
@@ -155,7 +162,16 @@ public final class Main extends Activity {
     }
     void buildBrowse(){
         browse=add(root,stack(true),-1,0,1);pad(browse,16,0);
-        localTitle=add(browse,text("",25,white,true),-1,54,0);
+        localTitle=add(browse,text("",25,white,true),-1,50,0);
+        librarySeg=add(browse,stack(false),-1,46,0);librarySeg.setBackground(glass(0xff20232d,0xff14161e,20));pad(librarySeg,4,4);
+        segLocal=add(librarySeg,button("本地音乐",muted,()->setLibMode(0)),0,38,1);segLocal.setGravity(Gravity.CENTER);
+        segPlaylist=add(librarySeg,button("我的歌单",muted,()->setLibMode(1)),0,38,1);segPlaylist.setGravity(Gravity.CENTER);
+        detailBar=add(browse,stack(false),-1,50,0);detailBar.setBackground(glass(0xff292a33,0xff151822,24));pad(detailBar,6,3);
+        add(detailBar,icon("prev","返回歌单",white,19,()->setLibMode(1)),34,44,0);
+        detailTitle=add(detailBar,text("",16,white,true),0,44,1);pad(detailTitle,8,0);
+        add(detailBar,icon("play","播放全部",gold,19,()->playPlaylist(libPlaylist)),38,44,0);
+        add(detailBar,icon("edit","重命名",white,18,()->{if(libPlaylist!=null)renamePlaylist(libPlaylist);}),38,44,0);
+        add(detailBar,icon("trash","删除歌单",0xffffb4b4,18,()->{if(libPlaylist!=null)confirmDeletePlaylist(libPlaylist);}),40,44,0);
         searchBox=add(browse,stack(true),-1,-2,0);
         LinearLayout search=add(searchBox,stack(false),-1,58,0);pad(search,8,4);
         search.setBackground(glass(0xff222936,0xff191920,21));
@@ -167,7 +183,7 @@ public final class Main extends Activity {
         filter=add(opts,button("",ice,this::choose),-2,38,0);filter.setBackground(shape(panel,line,18));space(opts,8,0);
         quality=add(opts,button("",gold,()->{app.prefs.edit().putBoolean("lossless",!app.high()).apply();refresh();}),-2,38,0);
         quality.setBackground(shape(panel,line,18));
-        add(opts,new Space(this),0,1,1);add(opts,button("导入歌单",muted,this::playlist),-2,42,0);
+        add(opts,new Space(this),0,1,1);add(opts,button("我的歌单",muted,this::playlist),-2,42,0);
         libraryQuery=add(browse,input("筛选曲库"),-1,46,0);libraryQuery.setBackground(shape(panel,line,16));
         libraryQuery.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
@@ -176,6 +192,7 @@ public final class Main extends Activity {
         });
         LinearLayout headline=add(browse,stack(false),-1,50,0);
         summary=add(headline,text("",13,muted,false),0,-1,1);
+        importBtn=add(headline,button("导入",ice,this::importPlaylist),-2,38,0);importBtn.setBackground(shape(panel,line,18));importBtn.setVisibility(GONE);space(headline,6,0);
         extras=add(headline,button("",gold,this::extra),-2,44,0);
         list=add(browse,new ListView(this),-1,0,1);
         list.setDivider(new ColorDrawable(0x17ffffff));list.setDividerHeight(1);list.setAdapter(adapter);
@@ -187,7 +204,8 @@ public final class Main extends Activity {
         tab=value;hideKeyboard();selecting=false;selected.clear();
         page.setVisibility(tab==0?VISIBLE:GONE);browse.setVisibility(tab!=0?VISIBLE:GONE);
         mini.setVisibility(tab!=0?VISIBLE:GONE);searchBox.setVisibility(tab==1?VISIBLE:GONE);
-        libraryQuery.setVisibility(tab==2?VISIBLE:GONE);localTitle.setText(new String[]{"","搜索音乐","本地曲库","下载队列"}[tab]);
+        localTitle.setText(new String[]{"","搜索音乐","曲库","下载队列"}[tab]);
+        updateLibraryChrome();
         for(int i=0;i<3;i++){
             LinearLayout item=(LinearLayout)nav.getChildAt(i);
             item.setBackground(i==tab?glass(0xff525159,0xff2c303b,25):null);
@@ -196,8 +214,30 @@ public final class Main extends Activity {
         }
         refresh();list.setSelection(0);
     }
+    void updateLibraryChrome(){
+        boolean inLibrary=tab==2;
+        librarySeg.setVisibility(inLibrary&&libMode!=2?VISIBLE:GONE);
+        detailBar.setVisibility(inLibrary&&libMode==2?VISIBLE:GONE);
+        libraryQuery.setVisibility(inLibrary&&libMode==0?VISIBLE:GONE);
+        importBtn.setVisibility(inLibrary&&libMode==1?VISIBLE:GONE);
+        extras.setVisibility(inLibrary&&libMode==2?GONE:VISIBLE);
+        segStyle(segLocal,libMode==0);segStyle(segPlaylist,libMode!=0);
+        BaseAdapter target=inLibrary&&libMode==1?playlistAdapter:adapter;
+        if(list.getAdapter()!=target)list.setAdapter(target);
+    }
+    void segStyle(TextView v,boolean active){
+        v.setBackground(active?glass(0xff525159,0xff2c303b,18):null);
+        v.setTextColor(active?white:muted);
+    }
+    void setLibMode(int mode){
+        libMode=mode;selecting=false;selected.clear();
+        updateLibraryChrome();
+        refresh();list.setSelection(0);
+    }
     void extra(){
         if(tab==2){
+            if(libMode==1){createPlaylist();return;}
+            if(libMode!=0)return;
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"audio/*","application/lrc","application/x-lrc","text/lrc","text/plain","application/octet-stream","application/x-subrip"});
             startActivityForResult(i,10);
@@ -255,34 +295,48 @@ public final class Main extends Activity {
                 if(tab==1&&!query.getText().toString().trim().isEmpty())search();
             }).show();
     }
-    void playlist(){
-        ArrayList<String> names=new ArrayList<>(app.playlists.keySet());
-        String[] items=new String[names.size()+2];
-        items[0]="＋ 新建歌单";items[1]="导入公开歌单…";
-        for(int i=0;i<names.size();i++)items[i+2]=names.get(i)+"  ·  "+app.playlists.get(names.get(i)).size()+" 首";
-        new AlertDialog.Builder(this).setTitle("我的歌单").setItems(items,(d,w)->{
-            if(w==0)createPlaylist();
-            else if(w==1)importPlaylist();
-            else openPlaylist(names.get(w-2));
-        }).show();
+    void playlist(){libMode=1;show(2);}
+    void playPlaylist(String name){
+        List<Track> tracks=name==null?null:app.playlists.get(name);
+        if(tracks==null||tracks.isEmpty()){app.say("歌单为空");return;}
+        app.play(new ArrayList<>(tracks),0);show(0);
     }
     void importPlaylist(){
-        EditText e=input("粘贴公开歌单链接");pad(e,24,12);
-        new AlertDialog.Builder(this).setTitle("导入公开歌单").setMessage("支持网易云、酷我、QQ 音乐的公开歌单，最多 300 首。").setView(e)
-            .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->{
-                String s=e.getText().toString().trim();if(!s.matches("(?i)https?://.*")){app.say("请输入完整链接");return;}
-                show(1);query.setText(s);search();
-            }).show();
+        LinearLayout card=sheetCard();
+        add(card,text("导入公开歌单",18,white,true),-1,34,0);
+        add(card,note("支持网易云、酷我、QQ 音乐的公开歌单，最多 300 首。",12,muted),-1,-2,0);
+        space(card,0,12);
+        EditText e=field("粘贴公开歌单链接");
+        add(card,e,-1,50,0);
+        space(card,0,14);
+        Dialog d=dialog(card);
+        LinearLayout actions=actionRow();
+        add(actions,sheetButton("取消",false,d,()->{}),0,44,1);space(actions,10,0);
+        add(actions,sheetButton("导入",true,d,()->{
+            String s=e.getText().toString().trim();if(!s.matches("(?i)https?://.*")){app.say("请输入完整链接");return;}
+            show(1);query.setText(s);search();
+        }),0,44,1);
+        add(card,actions,-1,44,0);
+        reveal(d);
     }
     interface Named{void run(String name);}
     void promptName(String title,String hint,Named ok){
-        EditText e=input(hint);pad(e,24,12);
-        new AlertDialog.Builder(this).setTitle(title).setView(e)
-            .setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{
-                String s=e.getText().toString().trim();
-                if(s.isEmpty()){app.say("请输入名称");return;}
-                ok.run(s);
-            }).show();
+        LinearLayout card=sheetCard();
+        add(card,text(title,18,white,true),-1,34,0);
+        space(card,0,12);
+        EditText e=field(hint);
+        add(card,e,-1,50,0);
+        space(card,0,14);
+        Dialog d=dialog(card);
+        LinearLayout actions=actionRow();
+        add(actions,sheetButton("取消",false,d,()->{}),0,44,1);space(actions,10,0);
+        add(actions,sheetButton("确定",true,d,()->{
+            String s=e.getText().toString().trim();
+            if(s.isEmpty()){app.say("请输入名称");return;}
+            ok.run(s);
+        }),0,44,1);
+        add(card,actions,-1,44,0);
+        reveal(d);
     }
     void createPlaylist(){
         promptName("新建歌单","歌单名称",name->{
@@ -294,62 +348,138 @@ public final class Main extends Activity {
     void renamePlaylist(String old){
         promptName("重命名歌单","新的名称",name->{
             if(!name.equals(old)&&app.playlists.containsKey(name)){app.say("已有同名歌单");return;}
+            if(old.equals(libPlaylist))libPlaylist=name;
             app.renamePlaylist(old,name);
             app.say("已重命名");
         });
     }
     void confirmDeletePlaylist(String name){
-        new AlertDialog.Builder(this).setMessage("删除歌单「"+name+"」？不会删除曲库中的歌曲。")
-            .setPositiveButton("删除",(d,w)->{app.deletePlaylist(name);app.say("已删除歌单");})
-            .setNegativeButton("取消",null).show();
-    }
-    void openPlaylist(String name){
-        List<Track> tracks=app.playlists.get(name);
-        if(tracks==null)return;
-        String[] items=new String[tracks.size()];
-        for(int i=0;i<tracks.size();i++){Track t=tracks.get(i);items[i]=t.title+"  ·  "+t.artist;}
-        if(items.length==0)items=new String[]{"歌单是空的，长按歌曲加入"};
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name+"  ·  "+tracks.size()+" 首")
-            .setItems(items,(d,i)->{if(i<tracks.size()){app.play(new ArrayList<>(tracks),i);show(0);}})
-            .setPositiveButton("播放全部",(d,w)->{if(!tracks.isEmpty()){app.play(new ArrayList<>(tracks),0);show(0);}})
-            .setNeutralButton("重命名",(d,w)->renamePlaylist(name))
-            .setNegativeButton("删除",(d,w)->confirmDeletePlaylist(name))
-            .create();
-        dialog.setOnShowListener(d->{
-            if(tracks.isEmpty())return;
-            dialog.getListView().setOnItemLongClickListener((p,v,pos,id)->{
-                Track t=tracks.get(pos);
-                new AlertDialog.Builder(this).setMessage("从歌单移除《"+t.title+"》？")
-                    .setPositiveButton("移除",(x,w)->{app.removeFromPlaylist(name,t);app.say("已移除");dialog.dismiss();openPlaylist(name);})
-                    .setNegativeButton("取消",null).show();
-                return true;
-            });
+        LinearLayout card=sheetCard();
+        add(card,text("删除歌单",18,white,true),-1,34,0);
+        space(card,0,8);
+        add(card,note("删除歌单「"+name+"」？不会删除曲库中的歌曲。",13,muted),-1,-2,0);
+        space(card,0,16);
+        Dialog d=dialog(card);
+        LinearLayout actions=actionRow();
+        add(actions,sheetButton("取消",false,d,()->{}),0,44,1);space(actions,10,0);
+        TextView delete=sheetButton("删除",false,d,()->{
+            app.deletePlaylist(name);app.say("已删除歌单");
+            if(name.equals(libPlaylist)){libPlaylist=null;libMode=1;}
+            refresh();
         });
-        dialog.show();
+        delete.setTextColor(0xffff9b9b);
+        add(actions,delete,0,44,1);
+        add(card,actions,-1,44,0);
+        reveal(d);
+    }
+    void playlistOptions(String name){
+        if(!app.playlists.containsKey(name))return;
+        LinearLayout card=sheetCard();
+        add(card,text(name,18,white,true),-1,34,0);
+        add(card,note(app.playlists.get(name).size()+" 首  ·  本地歌单",12,muted),-1,-2,0);
+        space(card,0,12);
+        final Dialog[] ref=new Dialog[1];
+        sheetRow(card,"打开歌单","",white,()->{ref[0].dismiss();libPlaylist=name;libMode=2;refresh();list.setSelection(0);});
+        sheetRow(card,"重命名","",white,()->{ref[0].dismiss();renamePlaylist(name);});
+        sheetRow(card,"删除歌单","不会删除曲库中的歌曲",0xffff9b9b,()->{ref[0].dismiss();confirmDeletePlaylist(name);});
+        Dialog d=dialog(card);ref[0]=d;reveal(d);
     }
     void addToPlaylist(Track t){
         ArrayList<String> names=new ArrayList<>(app.playlists.keySet());
-        String[] items=new String[names.size()+1];
-        items[0]="＋ 新建歌单";
-        for(int i=0;i<names.size();i++)items[i+1]=names.get(i)+"  ·  "+app.playlists.get(names.get(i)).size()+" 首";
-        new AlertDialog.Builder(this).setTitle("加入歌单 · "+t.title).setItems(items,(d,w)->{
-            if(w==0){
-                promptName("新建歌单","歌单名称",name->{
-                    if(app.playlists.containsKey(name)){app.addToPlaylist(name,t);app.say("已加入「"+name+"」");return;}
-                    List<Track> list=new ArrayList<>();list.add(t);
-                    app.addPlaylist(name,list);app.say("已创建并加入「"+name+"」");
-                });
-            }else{
-                String name=names.get(w-1);
+        LinearLayout card=sheetCard();
+        add(card,text("加入歌单",18,white,true),-1,34,0);
+        add(card,note(t.title+" · "+t.artist,12,muted),-1,-2,0);
+        space(card,0,12);
+        final Dialog[] ref=new Dialog[1];
+        sheetRow(card,"＋ 新建歌单","创建并加入新歌单",gold,()->{ref[0].dismiss();promptNewForTrack(t);});
+        for(String name:names){
+            int count=app.playlists.get(name).size();
+            sheetRow(card,name,count+" 首",white,()->{
+                ref[0].dismiss();
                 if(containsTrack(app.playlists.get(name),t)){app.say("已在「"+name+"」中");return;}
                 app.addToPlaylist(name,t);app.say("已加入「"+name+"」");
-            }
-        }).show();
+            });
+        }
+        Dialog d=dialog(card);ref[0]=d;reveal(d);
+    }
+    void promptNewForTrack(Track t){
+        promptName("新建歌单","歌单名称",name->{
+            if(app.playlists.containsKey(name)){app.addToPlaylist(name,t);app.say("已加入「"+name+"」");return;}
+            List<Track> list=new ArrayList<>();list.add(t);
+            app.addPlaylist(name,list);app.say("已创建并加入「"+name+"」");
+        });
+    }
+    void removeFromPlaylistPrompt(Track t){
+        String name=libPlaylist;if(name==null)return;
+        LinearLayout card=sheetCard();
+        add(card,text("从歌单移除",18,white,true),-1,34,0);
+        space(card,0,8);
+        add(card,note("将《"+t.title+"》从「"+name+"」移除？曲库文件不受影响。",13,muted),-1,-2,0);
+        space(card,0,16);
+        Dialog d=dialog(card);
+        LinearLayout actions=actionRow();
+        add(actions,sheetButton("取消",false,d,()->{}),0,44,1);space(actions,10,0);
+        TextView remove=sheetButton("移除",false,d,()->{app.removeFromPlaylist(name,t);app.say("已移除");refresh();});
+        remove.setTextColor(0xffff9b9b);
+        add(actions,remove,0,44,1);
+        add(card,actions,-1,44,0);
+        reveal(d);
     }
     boolean containsTrack(List<Track> tracks,Track t){
         if(tracks==null)return false;
         for(Track x:tracks)if(x.key().equals(t.key()))return true;
         return false;
+    }
+    LinearLayout sheetCard(){
+        LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setBackground(glass(0xff2e303b,0xff151a24,24));pad(card,18,18);return card;
+    }
+    TextView note(String s,int size,int color){
+        TextView v=text(s,size,color,false);v.setSingleLine(false);v.setEllipsize(null);return v;
+    }
+    EditText field(String hint){
+        EditText e=new EditText(this);e.setTextColor(white);e.setHint(hint);e.setHintTextColor(muted);
+        e.setSingleLine();e.setTextSize(15);e.setBackground(shape(0xff12151e,line,14));pad(e,14,12);
+        e.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        return e;
+    }
+    LinearLayout actionRow(){LinearLayout row=stack(false);row.setGravity(Gravity.END);return row;}
+    Dialog dialog(LinearLayout card){
+        Dialog d=new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(card,new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT,ScrollView.LayoutParams.WRAP_CONTENT));
+        FrameLayout wrap=new FrameLayout(this);wrap.setPadding(dp(18),dp(18),dp(18),dp(18));
+        wrap.addView(scroll,new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.WRAP_CONTENT));
+        d.setContentView(wrap);
+        return d;
+    }
+    void reveal(Dialog d){
+        Window w=d.getWindow();
+        if(w!=null){
+            w.setBackgroundDrawable(new ColorDrawable(0));
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setDimAmount(.6f);
+            w.setGravity(Gravity.CENTER);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+        d.show();
+        if(w!=null)w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.WRAP_CONTENT);
+    }
+    TextView sheetButton(String label,boolean primary,Dialog d,Runnable run){
+        TextView v=text(label,14,primary?bg:white,true);v.setGravity(Gravity.CENTER);pad(v,14,0);
+        GradientDrawable base=primary?glass(0xfffff8ee,0xffd3e6ff,23):shape(0xff232733,line,23);
+        v.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x40ffffff),base,null));
+        v.setOnClickListener(x->{d.dismiss();run.run();});
+        return v;
+    }
+    void sheetRow(LinearLayout card,String label,String sub,int color,Runnable run){
+        LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setGravity(Gravity.CENTER_VERTICAL);pad(row,14,12);
+        row.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33ffffff),shape(0x1affffff,0x1affffff,14),null));
+        row.setOnClickListener(x->run.run());
+        add(row,text(label,15,color,true),-1,-2,0);
+        if(sub!=null&&!sub.isEmpty())add(row,text(sub,12,muted,false),-1,-2,0);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin=dp(8);card.addView(row,lp);
     }
     void settings(){
         Accounts.display(this,new AlertDialog.Builder(this).setTitle("音乐坞  2.1.1").setItems(new String[]{"搜索音源",app.high()?"音质  ·  无损优先":"音质  ·  标准",app.prefs.getBoolean("motion",true)?"液态球  ·  播放时流动":"液态球  ·  静态","账号与登录","关于本地存储"},(d,w)->{
@@ -385,9 +515,24 @@ public final class Main extends Activity {
             extras.setText(rows.isEmpty()?"音源设置":selecting?selected.isEmpty()?"取消":"下载所选":"多选");
         }else if(tab==2){
             summary.setOnClickListener(null);summary.setContentDescription(null);
-            String f=libraryQuery.getText().toString().trim().toLowerCase(Locale.ROOT);
-            for(Track song:app.library)if((song.title+" "+song.artist).toLowerCase(Locale.ROOT).contains(f))rows.add(song);
-            summary.setText(rows.size()+" 首  ·  离线可听");extras.setText("＋ 导入音频");
+            if(libMode==2&&!app.playlists.containsKey(libPlaylist)){libMode=1;libPlaylist=null;}
+            if(libMode==1){
+                playlistNames.clear();playlistNames.addAll(app.playlists.keySet());
+                summary.setText("我的歌单  ·  "+playlistNames.size()+" 个");
+                extras.setText("＋ 新建歌单");
+                playlistAdapter.notifyDataSetChanged();
+            }else if(libMode==2){
+                detailTitle.setText(libPlaylist==null?"":libPlaylist);
+                List<Track> tracks=libPlaylist==null?null:app.playlists.get(libPlaylist);
+                if(tracks!=null)rows.addAll(tracks);
+                summary.setText(rows.size()+" 首  ·  本地歌单");
+                extras.setText("");
+            }else{
+                String f=libraryQuery.getText().toString().trim().toLowerCase(Locale.ROOT);
+                for(Track song:app.library)if((song.title+" "+song.artist).toLowerCase(Locale.ROOT).contains(f))rows.add(song);
+                summary.setText(rows.size()+" 首  ·  离线可听");
+                extras.setText("＋ 导入音频");
+            }
         }else{
             summary.setOnClickListener(null);summary.setContentDescription(null);
             for(Dock.Job j:app.jobs.values())rows.add(j.t);
@@ -412,15 +557,27 @@ public final class Main extends Activity {
         }
     }
     void queue(){
-        List<Track> items=app.queue;String[] names=new String[items.size()];
-        for(int i=0;i<items.size();i++)names[i]=items.get(i).title+" · "+items.get(i).artist;
-        new AlertDialog.Builder(this).setTitle("播放列表").setSingleChoiceItems(names,app.index,(d,i)->{d.dismiss();app.play(items,i);})
-            .setNeutralButton("保存为歌单",(d,w)->promptName("保存为歌单","歌单名称",name->{
-                if(app.playlists.containsKey(name)){app.say("已有同名歌单");return;}
-                app.addPlaylist(name,new ArrayList<>(items));
-                app.say("已保存到歌单「"+name+"」");
-            }))
-            .setNegativeButton("关闭",null).show();
+        List<Track> items=new ArrayList<>(app.queue);
+        LinearLayout card=sheetCard();
+        add(card,text("播放列表",18,white,true),-1,34,0);
+        add(card,note("当前队列 · "+items.size()+" 首",12,muted),-1,-2,0);
+        space(card,0,12);
+        Dialog d=dialog(card);
+        for(int i=0;i<items.size();i++){
+            final int idx=i;Track t=items.get(i);boolean now=i==app.index;
+            sheetRow(card,(now?"▶  ":"")+t.title,t.artist+"  ·  "+Sources.names[t.source]+(now?"  ·  正在播放":""),now?gold:white,()->{d.dismiss();app.play(items,idx);});
+        }
+        if(items.isEmpty())add(card,note("队列为空",13,muted),-1,-2,0);
+        space(card,0,8);
+        LinearLayout actions=actionRow();
+        add(actions,sheetButton("关闭",false,d,()->{}),0,44,1);space(actions,10,0);
+        add(actions,sheetButton("保存为歌单",true,d,()->promptName("保存为歌单","歌单名称",name->{
+            if(app.playlists.containsKey(name)){app.say("已有同名歌单");return;}
+            app.addPlaylist(name,new ArrayList<>(items));
+            app.say("已保存到歌单「"+name+"」");
+        })),0,44,1);
+        add(card,actions,-1,44,0);
+        reveal(d);
     }
     void allLyrics(){
         if(app.words.isEmpty()){app.say("暂无同步歌词");return;}
@@ -496,11 +653,13 @@ public final class Main extends Activity {
             String info=t.label()+(t.quality.isEmpty()?"":"  ·  "+t.quality)+"  ·  "+t.artist;
             bottom.setText(tab==3&&j!=null?j.status+"  ·  "+t.artist:info);
             Icons a=(Icons)row.getChildAt(2);
-            if(selecting)a.set(selected.contains(key)?"check":"more","选择",gold);
+            if(tab==2&&libMode==2)a.set("trash","从歌单移除",muted);
+            else if(selecting)a.set(selected.contains(key)?"check":"more","选择",gold);
             else if(saved)a.set(tab==1?"check":"more","导出或删除",ice);
             else if(j!=null&&!j.done)a.set("stop","取消下载",gold);
             else a.set("download",tab==3?"重试":"下载",gold);
             a.setOnClickListener(v->{
+                if(tab==2&&libMode==2){removeFromPlaylistPrompt(t);return;}
                 if(selecting){if(!selected.add(key))selected.remove(key);refresh();}
                 else if(saved)options(t);
                 else if(j!=null&&!j.done){j.cancelDownload();j.status="正在取消";refresh();}
@@ -512,15 +671,43 @@ public final class Main extends Activity {
                 if(tab==3)app.play(Collections.singletonList(t),0);else app.play(rows,i);
                 show(0);
             });
-            row.setOnLongClickListener(v->{if(!selecting)addToPlaylist(t);return true;});
+            row.setOnLongClickListener(v->{
+                if(selecting)return true;
+                if(tab==2&&libMode==2)removeFromPlaylistPrompt(t);else addToPlaylist(t);
+                return true;
+            });
+            return row;
+        }
+    }
+    class PlaylistRows extends BaseAdapter{
+        public int getCount(){return playlistNames.size();}
+        public String getItem(int i){return playlistNames.get(i);}
+        public long getItemId(int i){return i;}
+        public View getView(int i,View old,ViewGroup parent){
+            LinearLayout row=(LinearLayout)old;
+            if(row==null){
+                row=stack(false);pad(row,10,8);row.setMinimumHeight(dp(60));
+                row.setBackground(glass(0xff232630,0xff1a1d26,16));
+                Icons art=add(row,new Icons(Main.this,"music","歌单",bg,22),42,42,0);
+                art.setBackground(glass(0xffebf5ff,0xffffc785,14));
+                LinearLayout names=add(row,stack(true),0,46,1);pad(names,12,0);
+                add(names,text("",16,white,true),-1,24,0);add(names,text("",12,muted,false),-1,20,0);
+                add(row,new Icons(Main.this,"chevron","打开",muted,20),32,42,0);
+            }
+            String name=getItem(i);List<Track> tracks=app.playlists.get(name);
+            LinearLayout names=(LinearLayout)row.getChildAt(1);
+            ((TextView)names.getChildAt(0)).setText(name);
+            ((TextView)names.getChildAt(1)).setText((tracks==null?0:tracks.size())+" 首  ·  本地歌单");
+            row.setOnClickListener(v->{libPlaylist=name;libMode=2;updateLibraryChrome();refresh();list.setSelection(0);});
+            row.setOnLongClickListener(v->{playlistOptions(name);return true;});
             return row;
         }
     }
     final Runnable timer=new Runnable(){public void run(){updateTime();if(visible&&tab==0&&app.player!=null&&app.player.playing)app.ui.postDelayed(this,350);}};
     void schedule(){app.ui.removeCallbacks(timer);if(visible&&tab==0&&app.player!=null&&app.player.playing)app.ui.postDelayed(timer,350);}
-    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("tab",tab);out.putString("export",exportPath);}
+    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("tab",tab);out.putString("export",exportPath);out.putInt("libMode",libMode);out.putString("libPlaylist",libPlaylist);}
     @Override protected void onResume(){super.onResume();visible=true;orb.onResume();app.listener=listener;refresh();}
     @Override protected void onPause(){visible=false;app.ui.removeCallbacks(timer);if(app.listener==listener)app.listener=null;orb.show(null,false);orb.onPause();super.onPause();}
     @Override protected void onDestroy(){gen++;searches.shutdownNow();super.onDestroy();}
-    @Override public void onBackPressed(){if(selecting){selecting=false;selected.clear();refresh();}else if(tab!=0)show(0);else moveTaskToBack(true);}
+    @Override public void onBackPressed(){if(selecting){selecting=false;selected.clear();refresh();}else if(tab==2&&libMode==2){setLibMode(1);}else if(tab!=0)show(0);else moveTaskToBack(true);}
 }
