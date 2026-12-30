@@ -91,7 +91,7 @@ public final class Main extends Activity {
         TextView english=add(brand,text("MUSICDOCK",9,muted,false),-1,-2,0);english.setLetterSpacing(.18f);
         LinearLayout tools=add(header,stack(false),-2,42,0);tools.setBackground(glass(0xff2a2a32,0xff141720,25));
         add(tools,icon("controls","设置",white,21,this::settings),48,42,0);
-        add(tools,icon("list","导入歌单",white,21,this::playlist),46,42,0);
+        add(tools,icon("list","歌单",white,21,this::playlist),46,42,0);
         add(tools,icon("download","下载队列",white,21,()->show(3)),46,42,0);
         buildPlayer();buildBrowse();
         mini=add(root,stack(false),-1,54,0);pad(mini,18,0);mini.setBackgroundColor(panel);
@@ -256,12 +256,100 @@ public final class Main extends Activity {
             }).show();
     }
     void playlist(){
+        ArrayList<String> names=new ArrayList<>(app.playlists.keySet());
+        String[] items=new String[names.size()+2];
+        items[0]="＋ 新建歌单";items[1]="导入公开歌单…";
+        for(int i=0;i<names.size();i++)items[i+2]=names.get(i)+"  ·  "+app.playlists.get(names.get(i)).size()+" 首";
+        new AlertDialog.Builder(this).setTitle("我的歌单").setItems(items,(d,w)->{
+            if(w==0)createPlaylist();
+            else if(w==1)importPlaylist();
+            else openPlaylist(names.get(w-2));
+        }).show();
+    }
+    void importPlaylist(){
         EditText e=input("粘贴公开歌单链接");pad(e,24,12);
-        new AlertDialog.Builder(this).setTitle("导入歌单").setMessage("支持网易云、酷我、QQ 音乐的公开歌单，最多 300 首。").setView(e)
+        new AlertDialog.Builder(this).setTitle("导入公开歌单").setMessage("支持网易云、酷我、QQ 音乐的公开歌单，最多 300 首。").setView(e)
             .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->{
                 String s=e.getText().toString().trim();if(!s.matches("(?i)https?://.*")){app.say("请输入完整链接");return;}
                 show(1);query.setText(s);search();
             }).show();
+    }
+    interface Named{void run(String name);}
+    void promptName(String title,String hint,Named ok){
+        EditText e=input(hint);pad(e,24,12);
+        new AlertDialog.Builder(this).setTitle(title).setView(e)
+            .setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{
+                String s=e.getText().toString().trim();
+                if(s.isEmpty()){app.say("请输入名称");return;}
+                ok.run(s);
+            }).show();
+    }
+    void createPlaylist(){
+        promptName("新建歌单","歌单名称",name->{
+            if(app.playlists.containsKey(name)){app.say("已有同名歌单");return;}
+            app.addPlaylist(name,new ArrayList<>());
+            app.say("已创建「"+name+"」，长按歌曲可加入");
+        });
+    }
+    void renamePlaylist(String old){
+        promptName("重命名歌单","新的名称",name->{
+            if(!name.equals(old)&&app.playlists.containsKey(name)){app.say("已有同名歌单");return;}
+            app.renamePlaylist(old,name);
+            app.say("已重命名");
+        });
+    }
+    void confirmDeletePlaylist(String name){
+        new AlertDialog.Builder(this).setMessage("删除歌单「"+name+"」？不会删除曲库中的歌曲。")
+            .setPositiveButton("删除",(d,w)->{app.deletePlaylist(name);app.say("已删除歌单");})
+            .setNegativeButton("取消",null).show();
+    }
+    void openPlaylist(String name){
+        List<Track> tracks=app.playlists.get(name);
+        if(tracks==null)return;
+        String[] items=new String[tracks.size()];
+        for(int i=0;i<tracks.size();i++){Track t=tracks.get(i);items[i]=t.title+"  ·  "+t.artist;}
+        if(items.length==0)items=new String[]{"歌单是空的，长按歌曲加入"};
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(name+"  ·  "+tracks.size()+" 首")
+            .setItems(items,(d,i)->{if(i<tracks.size()){app.play(new ArrayList<>(tracks),i);show(0);}})
+            .setPositiveButton("播放全部",(d,w)->{if(!tracks.isEmpty()){app.play(new ArrayList<>(tracks),0);show(0);}})
+            .setNeutralButton("重命名",(d,w)->renamePlaylist(name))
+            .setNegativeButton("删除",(d,w)->confirmDeletePlaylist(name))
+            .create();
+        dialog.setOnShowListener(d->{
+            if(tracks.isEmpty())return;
+            dialog.getListView().setOnItemLongClickListener((p,v,pos,id)->{
+                Track t=tracks.get(pos);
+                new AlertDialog.Builder(this).setMessage("从歌单移除《"+t.title+"》？")
+                    .setPositiveButton("移除",(x,w)->{app.removeFromPlaylist(name,t);app.say("已移除");dialog.dismiss();openPlaylist(name);})
+                    .setNegativeButton("取消",null).show();
+                return true;
+            });
+        });
+        dialog.show();
+    }
+    void addToPlaylist(Track t){
+        ArrayList<String> names=new ArrayList<>(app.playlists.keySet());
+        String[] items=new String[names.size()+1];
+        items[0]="＋ 新建歌单";
+        for(int i=0;i<names.size();i++)items[i+1]=names.get(i)+"  ·  "+app.playlists.get(names.get(i)).size()+" 首";
+        new AlertDialog.Builder(this).setTitle("加入歌单 · "+t.title).setItems(items,(d,w)->{
+            if(w==0){
+                promptName("新建歌单","歌单名称",name->{
+                    if(app.playlists.containsKey(name)){app.addToPlaylist(name,t);app.say("已加入「"+name+"」");return;}
+                    List<Track> list=new ArrayList<>();list.add(t);
+                    app.addPlaylist(name,list);app.say("已创建并加入「"+name+"」");
+                });
+            }else{
+                String name=names.get(w-1);
+                if(containsTrack(app.playlists.get(name),t)){app.say("已在「"+name+"」中");return;}
+                app.addToPlaylist(name,t);app.say("已加入「"+name+"」");
+            }
+        }).show();
+    }
+    boolean containsTrack(List<Track> tracks,Track t){
+        if(tracks==null)return false;
+        for(Track x:tracks)if(x.key().equals(t.key()))return true;
+        return false;
     }
     void settings(){
         Accounts.display(this,new AlertDialog.Builder(this).setTitle("音乐坞  2.1.1").setItems(new String[]{"搜索音源",app.high()?"音质  ·  无损优先":"音质  ·  标准",app.prefs.getBoolean("motion",true)?"液态球  ·  播放时流动":"液态球  ·  静态","账号与登录","关于本地存储"},(d,w)->{
@@ -326,7 +414,13 @@ public final class Main extends Activity {
     void queue(){
         List<Track> items=app.queue;String[] names=new String[items.size()];
         for(int i=0;i<items.size();i++)names[i]=items.get(i).title+" · "+items.get(i).artist;
-        new AlertDialog.Builder(this).setTitle("播放列表").setSingleChoiceItems(names,app.index,(d,i)->{d.dismiss();app.play(items,i);}).setNegativeButton("关闭",null).show();
+        new AlertDialog.Builder(this).setTitle("播放列表").setSingleChoiceItems(names,app.index,(d,i)->{d.dismiss();app.play(items,i);})
+            .setNeutralButton("保存为歌单",(d,w)->promptName("保存为歌单","歌单名称",name->{
+                if(app.playlists.containsKey(name)){app.say("已有同名歌单");return;}
+                app.addPlaylist(name,new ArrayList<>(items));
+                app.say("已保存到歌单「"+name+"」");
+            }))
+            .setNegativeButton("关闭",null).show();
     }
     void allLyrics(){
         if(app.words.isEmpty()){app.say("暂无同步歌词");return;}
@@ -418,6 +512,7 @@ public final class Main extends Activity {
                 if(tab==3)app.play(Collections.singletonList(t),0);else app.play(rows,i);
                 show(0);
             });
+            row.setOnLongClickListener(v->{if(!selecting)addToPlaylist(t);return true;});
             return row;
         }
     }

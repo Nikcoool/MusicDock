@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
+import org.json.*;
 import static android.media.MediaMetadataRetriever.*;
 
 public final class Dock extends Application {
@@ -26,6 +27,7 @@ public final class Dock extends Application {
     final Handler ui=new Handler(Looper.getMainLooper());
     final ExecutorService workers=pool(3), saves=pool(2), covers=pool(2);
     final List<Track> library=new ArrayList<>(), results=new ArrayList<>();
+    final LinkedHashMap<String,List<Track>> playlists=new LinkedHashMap<>();
     final Map<String,Job> jobs=new LinkedHashMap<>();
     final Map<String,File> files=new ConcurrentHashMap<>();
     final LruCache<String,Bitmap> images=new LruCache<String,Bitmap>(4<<20){
@@ -48,6 +50,7 @@ public final class Dock extends Application {
         super.onCreate();
         instance=this;
         prefs=getSharedPreferences("dock",0);
+        loadPlaylists();
         File[] partial=getFilesDir().listFiles((dir,name)->name.endsWith(".part"));
         workers.execute(()->{
             if(partial!=null)for(File f:partial)f.delete();
@@ -179,6 +182,56 @@ public final class Dock extends Application {
                 if(tracks.isEmpty())say("请选择音频，可同时选同名 LRC");changed();
             });
         });
+    }
+    void loadPlaylists(){
+        playlists.clear();
+        try{
+            JSONArray list=new JSONArray(prefs.getString("playlists","[]"));
+            for(int i=0;i<list.length();i++){
+                JSONObject o=list.getJSONObject(i);
+                List<Track> tracks=new ArrayList<>();
+                JSONArray arr=o.optJSONArray("tracks");
+                if(arr!=null)for(int j=0;j<arr.length();j++)try{tracks.add(Track.decode(arr.optString(j)));}catch(Exception ignored){}
+                String name=o.optString("name","").trim();
+                if(!name.isEmpty())playlists.put(name,tracks);
+            }
+        }catch(Exception ignored){}
+    }
+    void savePlaylists(){
+        try{
+            JSONArray list=new JSONArray();
+            for(Map.Entry<String,List<Track>> e:playlists.entrySet()){
+                JSONObject o=new JSONObject();o.put("name",e.getKey());
+                JSONArray arr=new JSONArray();
+                for(Track t:e.getValue())arr.put(t.encode());
+                o.put("tracks",arr);list.put(o);
+            }
+            prefs.edit().putString("playlists",list.toString()).apply();
+        }catch(Exception ignored){}
+    }
+    boolean addPlaylist(String name,List<Track> tracks){
+        String key=name==null?"":name.trim();
+        if(key.isEmpty())return false;
+        playlists.put(key,new ArrayList<>(tracks));savePlaylists();changed();return true;
+    }
+    boolean renamePlaylist(String oldName,String newName){
+        String key=newName==null?"":newName.trim();
+        if(key.isEmpty()||oldName==null||!playlists.containsKey(oldName))return false;
+        LinkedHashMap<String,List<Track>> next=new LinkedHashMap<>();
+        for(Map.Entry<String,List<Track>> e:playlists.entrySet()){
+            next.put(e.getKey().equals(oldName)?key:e.getKey(),e.getValue());
+        }
+        playlists.clear();playlists.putAll(next);savePlaylists();changed();return true;
+    }
+    void deletePlaylist(String name){playlists.remove(name);savePlaylists();changed();}
+    void addToPlaylist(String name,Track t){
+        List<Track> tracks=playlists.get(name);if(tracks==null)return;
+        for(Track x:tracks)if(x.key().equals(t.key()))return;
+        tracks.add(t);savePlaylists();changed();
+    }
+    void removeFromPlaylist(String name,Track t){
+        List<Track> tracks=playlists.get(name);if(tracks==null)return;
+        tracks.removeIf(x->x.key().equals(t.key()));savePlaylists();changed();
     }
     final class Job implements Runnable {
         final Track t; final boolean lossless=high();
